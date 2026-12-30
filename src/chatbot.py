@@ -136,6 +136,112 @@ def build_deterministic_notes(
     return "\n".join(lines), allowed_numbers
 
 
+def is_missing_engine_capacity_deductible_query(
+    user_message: str,
+    memory: ConversationMemory,
+    retriever: PolicyRetriever,
+    policy_scope: Optional[str],
+) -> bool:
+    """Detect deductible questions that require the customer's engine capacity to answer.
+
+    Returns True only when:
+    - engine_capacity_cc is missing from both the current turn and memory,
+    - the active policy tables define both below/above 1500cc tiers, AND
+    - the customer is asking for a compulsory or total/combined deductible amount.
+    """
+    if memory.context.engine_capacity_cc is not None:
+        return False
+
+    rules = retriever.get_deductible_rules(policy_scope)
+    if "below_1500cc" not in rules or "above_1500cc" not in rules:
+        return False
+
+    lowered = user_message.lower()
+    # Explicitly general/band questions (e.g., "below 1500cc" or "above 1500cc") don't need clarification.
+    if re.search(r"\b(?:below|under|less\s+than|above|over|more\s+than|exceeding)\s+1,?500\b", lowered):
+        return False
+
+    asks_specific_amount = bool(
+        re.search(
+            r"\b(?:total|combined|overall|final|compulsory|mandatory|my)\s+(?:deductible|excess)\b"
+            r"|\bhow\s+much\b.*\b(?:deductible|excess)\b"
+            r"|\b(?:in\s+addition|added|altogether)\b.*\b(?:deductible|excess)\b",
+            lowered,
+        )
+    )
+    if not asks_specific_amount:
+        return False
+
+    return True
+
+
+def _build_engine_capacity_clarification(
+    original_question: str,
+    memory: ConversationMemory,
+    retriever: PolicyRetriever,
+    policy_scope: Optional[str],
+    model_used: str,
+) -> ChatbotResponse:
+    """Build a policy-grounded clarifying question while retaining the original question."""
+    rules = retriever.get_deductible_rules(policy_scope)
+    below_amt = rules["below_1500cc"]
+    above_amt = rules["above_1500cc"]
+    vol_amt = memory.context.voluntary_deductible_selected
+
+    # Gather verified table-row references explaining why engine capacity is required.
+    refs: list[PolicyReference] = []
+    for chunk in retriever.chunks:
+        if chunk.chunk_type != "table_row":
+            continue
+        if policy_scope and chunk.policy_name != policy_scope:
+            continue
+        kind = chunk.metadata.get("deductible_kind")
+        if kind == "compulsory" or (kind == "voluntary" and vol_amt is not None):
+            refs.append(
+                PolicyReference(
+                    policy_name=chunk.policy_name,
+                    page_number=chunk.page_number,
+                    section_heading=chunk.section_heading,
+                    chunk_id=chunk.chunk_id,
+                    source_quote=chunk.original_text,
+                    source_file=chunk.source_file,
+                )
+            )
+
+    policy_label = policy_scope or "the active Drive-Safe policies"
+    if vol_amt is not None and rules.get("voluntary_amount") == vol_amt:
+        reply = (
+            f"I can calculate your total deductible, but I need your car's engine capacity first. "
+            f"Under {policy_label}, the compulsory deductible is ₹{below_amt:,} per claim for engines "
+            f"below 1500cc and ₹{above_amt:,} per claim for engines above 1500cc, and the optional "
+            f"₹{vol_amt:,} voluntary deductible is added to that. "
+            "Could you tell me your car's engine capacity (for example, 1200cc or 1600cc)? "
+            "(Note: the policies do not explicitly define the deductible for exactly 1500cc.)"
+        )
+    else:
+        reply = (
+            f"I can calculate your compulsory deductible, but I need your car's engine capacity first. "
+            f"Under {policy_label}, it is ₹{below_amt:,} per claim for private cars below 1500cc and "
+            f"₹{above_amt:,} per claim for cars above 1500cc. "
+            "Could you share your car's engine capacity? "
+            "(Note: the policies do not explicitly define the deductible for exactly 1500cc.)"
+        )
+
+    memory.set_pending_clarification(original_question, slot="engine_capacity_cc")
+    memory.add_turn(original_question, reply)
+
+    return ChatbotResponse(
+        reply=reply,
+        source_quote=refs[0].source_quote if refs else "",
+        is_supported=False,
+        needs_clarification=True,
+        references=refs,
+        answer_type="needs_clarification",
+        retrieved_chunk_ids=[r.chunk_id for r in refs],
+        model_used=model_used,
+    )
+
+
 def validate_and_ground_response(
     llm_response: ChatbotLLMResponse,
     retrieved_chunks: list[RetrievedChunk],
@@ -442,11 +548,39 @@ class DriveSafeChatbot:
                 error="MISSING_API_KEY",
             )
 
-        # 1. Update conversational memory with entities from this turn (aware of active policies).
+        # Snapshot context so failed API/validation attempts never corrupt conversational memory.
+        prev_context = memory.context.model_copy(deep=True)
+
+        # Check if this turn resolves a pending missing-information clarification.
+        pending_question = memory.context.pending_clarification_question
+        pending_slot = memory.context.pending_clarification_slot
         active_policies = self.retriever.policy_names
-        memory.update_from_user_message(cleaned_message, known_policies=active_policies)
+
+        # 1. Update conversational memory with entities from this turn (aware of active policies).
+        updated_slots = memory.update_from_user_message(cleaned_message, known_policies=active_policies)
         policy_scope = memory.resolve_policy_scope(cleaned_message, known_policies=active_policies)
-        contextual_query = memory.build_contextual_query(cleaned_message)
+
+        effective_message = cleaned_message
+        if pending_question and pending_slot == "engine_capacity_cc":
+            if updated_slots["engine_capacity_cc"] and memory.context.engine_capacity_cc is not None:
+                cc_val = memory.context.engine_capacity_cc
+                effective_message = f"{pending_question} (My car's engine capacity is {cc_val}cc.)"
+                memory.clear_pending_clarification()
+            else:
+                # User moved on to a different topic/question; drop stale clarification.
+                memory.clear_pending_clarification()
+
+        # 1b. Distinguish missing customer context from missing policy information.
+        if is_missing_engine_capacity_deductible_query(effective_message, memory, self.retriever, policy_scope):
+            return _build_engine_capacity_clarification(
+                original_question=cleaned_message,
+                memory=memory,
+                retriever=self.retriever,
+                policy_scope=policy_scope,
+                model_used=self.model_name,
+            )
+
+        contextual_query = memory.build_contextual_query(effective_message)
 
         # 2. Retrieve relevant policy chunks (primary + fallback pass).
         retrieved_chunks = self.retriever.retrieve(
@@ -460,7 +594,7 @@ class DriveSafeChatbot:
 
         # 3. Deterministic arithmetic helper from extracted PDF table rows.
         det_notes, allowed_derived = build_deterministic_notes(
-            user_message=cleaned_message,
+            user_message=effective_message,
             memory=memory,
             retriever=self.retriever,
             policy_scope=policy_scope,
@@ -469,7 +603,7 @@ class DriveSafeChatbot:
         # 4. Build grounded prompt and invoke Gemini.
         context_text = memory.format_context_for_prompt()
         user_prompt = build_user_prompt(
-            user_message=cleaned_message,
+            user_message=effective_message,
             context_text=context_text,
             retrieved_chunks=retrieved_chunks,
             deterministic_notes=det_notes,
@@ -478,14 +612,22 @@ class DriveSafeChatbot:
         try:
             raw_output = self._call_gemini(SYSTEM_PROMPT, user_prompt)
         except Exception as exc:
+            # Roll back memory so the user can retry cleanly without losing/corrupting state.
+            memory.context = prev_context
             err_msg = str(exc)
             lowered_err = err_msg.lower()
             if "429" in lowered_err or "rate" in lowered_err or "quota" in lowered_err or "resource_exhausted" in lowered_err:
                 friendly = "The Gemini API rate limit or quota was reached. Please wait a moment and try again."
                 err_code = "RATE_LIMIT"
+            elif "timeout" in lowered_err or "timed out" in lowered_err or "deadline" in lowered_err:
+                friendly = "The request to the Gemini service timed out. Please try again."
+                err_code = "TIMEOUT"
             elif "401" in lowered_err or "403" in lowered_err or "api key" in lowered_err or "permission" in lowered_err:
-                friendly = "Authentication with the Gemini API failed. Please verify your GEMINI_API_KEY in `.env`."
+                friendly = "Authentication with the Gemini API failed. Please verify your GEMINI_API_KEY configuration."
                 err_code = "AUTH_ERROR"
+            elif any(k in lowered_err for k in ["connection", "network", "unreachable", "dns", "ssl"]):
+                friendly = "Unable to connect to the Gemini service right now. Please check your connection and retry."
+                err_code = "NETWORK_ERROR"
             else:
                 friendly = "I could not reach the Gemini service right now. Please try again shortly."
                 err_code = "API_ERROR"
@@ -506,6 +648,7 @@ class DriveSafeChatbot:
         try:
             llm_response = self._parse_llm_output(raw_output)
         except (json.JSONDecodeError, ValidationError, TypeError) as exc:
+            memory.context = prev_context
             return ChatbotResponse(
                 reply="I received an unexpected malformed response from the AI service and could not verify it against the policy documents. Please try asking again.",
                 source_quote="",
@@ -523,7 +666,7 @@ class DriveSafeChatbot:
         final_response = validate_and_ground_response(
             llm_response=llm_response,
             retrieved_chunks=retrieved_chunks,
-            user_message=cleaned_message,
+            user_message=effective_message,
             memory=memory,
             allowed_derived_numbers=allowed_derived,
             model_used=self.model_name,

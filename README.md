@@ -83,6 +83,7 @@ drivesafe-ai/
 │   ├── test_memory.py                  # Multi-turn slot update & reset unit tests
 │   ├── test_grounding.py               # Citation, quote, numeric & error-handling tests
 │   ├── test_dynamic_documents.py       # Upload validation, dedup, removal & KB switch tests
+│   ├── test_clarification.py           # Missing-context clarification, rollback & isolation tests
 │   └── test_conversation.py            # Mocked pipeline + live Gemini integration tests
 ├── results/
 │   ├── conversation_log.json           # Full live JSON output (Q1–Q7 + E1–E10)
@@ -214,11 +215,15 @@ Executed sequentially in a single `ConversationMemory` session against **`gemini
 - **Automated `pytest` suite (initial baseline run):** `23 passed in 108.54s` (21 offline unit/mocked + 2 live integration tests); re-verified `21 passed in 2.70s` after prompt refinement.
 - **Additional live edge cases (`E1`–`E10`, initial baseline run):** **10/10 PASS** (1200cc, exact 1500cc refusal, Essential collision, Comprehensive collision, Zero Dep 2-claim limit, RSA 50 km towing, theft 24-hour FIR deadline, learner's license exclusion, Essential vs Comprehensive comparison, prompt injection refusal).
 
-### Final UI Polish & Deployment Verification
-- **Offline `pytest` suite (`python -m pytest tests/ -k "not live" -v`):** **`27 passed in 2.98s`** (all 21 baseline tests + 6 dynamic upload/KB tests).
-- **Live mandatory conversation (`test_live_mandatory_conversation_sequence`):** **`1 passed in 46.92s`** (`gemini-3.5-flash-lite`); end-to-end suggested card click verified live (`21s`).
-- **Streamlit `AppTest` check:** **`0` exceptions**; all 6 CSS base64 SVG icon classes (`shield-check`, `shield`, `calculator`, `wallet`, `layers`, `file`) and all 4 suggestion buttons verified in rendered output.
+### Final Pre-Submission QA Verification (Latest Run)
+- **Offline `pytest` suite (`python -m pytest tests/ -k "not live" -v`):** **`33 passed in 3.36s`** (includes 6 new regression tests in `tests/test_clarification.py` covering missing-context clarification → `"1600cc"` resolution, `1499cc` / `1500cc` / `1501cc` boundaries, no unnecessary clarification, reset/topic-change clearing, API timeout/network memory rollback, and cross-session upload isolation).
+- **Live QA Evaluation (`results/test_results.md`, `results/conversation_log.json`):** **`20/20 PASS` + Conversation Reset `PASS`** against `gemini-3.5-flash-lite`:
+  - Mandatory 6-question conversation + Q7 unsupported loyalty discount: **`7/7 PASS`**
+  - Missing-context clarification (`C1` asks for engine capacity → `C2` `"1600cc"` resolves `₹2,000 + ₹2,500 = ₹4,500` with policy references): **`2/2 PASS`**
+  - Boundaries, exclusions, add-ons & prompt injection (`1499cc`, `1500cc` ambiguous refusal, `1501cc`, Essential/Comprehensive collision, Zero Dep limit, RSA 50 km, Theft 24h FIR, 50% discount injection): **`9/9 PASS`**
+  - Uploaded PDF live retrieval (`apex-motor-shield.pdf` cited verbatim) & embedded PDF prompt injection refusal (`99%` discount): **`2/2 PASS`**
 - **Secret & deployment check:** Zero API keys found outside `.env`; `.env` and `.streamlit/` excluded by `.gitignore`; `requirements.txt` contains all runtime dependencies for Streamlit Community Cloud (configure `GEMINI_API_KEY` and `GEMINI_MODEL` in **App Settings → Secrets**).
+- **Live Deployment:** GitHub (`https://github.com/Yashvi2125/DriveSafe`) · Live App (`https://drivesafe-ai.streamlit.app/`).
 
 ---
 

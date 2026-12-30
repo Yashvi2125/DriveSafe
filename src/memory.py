@@ -144,6 +144,20 @@ class ConversationMemory:
         """Clear all conversation history and tracked contextual memory."""
         self.context = ConversationContext()
 
+    def set_pending_clarification(self, original_question: str, slot: str) -> None:
+        """Store an unanswered question while awaiting missing customer information."""
+        self.context.pending_clarification_question = original_question.strip()
+        self.context.pending_clarification_slot = slot
+
+    def clear_pending_clarification(self) -> None:
+        """Clear any pending clarification state once resolved or superseded."""
+        self.context.pending_clarification_question = None
+        self.context.pending_clarification_slot = None
+
+    def has_pending_clarification(self) -> bool:
+        """Return True if the assistant is awaiting a missing customer detail."""
+        return bool(self.context.pending_clarification_question and self.context.pending_clarification_slot)
+
     def update_from_user_message(
         self,
         user_message: str,
@@ -324,7 +338,7 @@ class ConversationMemory:
 
     def get_display_context(self) -> dict[str, str]:
         """Return human-readable context items for the Streamlit sidebar."""
-        return {
+        items = {
             "Engine Capacity": (
                 f"{self.context.engine_capacity_cc:,}cc"
                 if self.context.engine_capacity_cc is not None
@@ -342,3 +356,7 @@ class ConversationMemory:
                 else "None"
             ),
         }
+        if self.has_pending_clarification():
+            slot_label = (self.context.pending_clarification_slot or "detail").replace("_", " ")
+            items["Awaiting"] = slot_label.title()
+        return items

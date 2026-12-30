@@ -206,7 +206,7 @@ def test_api_failure_and_rate_limit_handled_gracefully():
         raise RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded")
 
     bot = DriveSafeChatbot(retriever=retriever, api_key="dummy", generate_fn=_raise_429)
-    resp = bot.answer("What is my deductible?", memory)
+    resp = bot.answer("What is my deductible for a 1600cc car?", memory)
     assert resp.is_supported is False
     assert resp.error is not None and "RATE_LIMIT" in resp.error
     assert resp.source_quote == ""
@@ -219,7 +219,7 @@ def test_malformed_json_handled_gracefully():
         api_key="dummy",
         generate_fn=lambda _s, _u: "not valid json {{{",
     )
-    resp = bot.answer("What is my deductible?", memory)
+    resp = bot.answer("What is my deductible for a 1600cc car?", memory)
     assert resp.is_supported is False
     assert resp.error == "INVALID_RESPONSE_SCHEMA"
     assert resp.source_quote == ""

@@ -78,6 +78,7 @@ AnswerType = Literal[
     "supported_calculation",
     "comparison",
     "ambiguous_boundary",
+    "needs_clarification",
     "unsupported",
 ]
 
@@ -113,6 +114,7 @@ class ChatbotResponse(BaseModel):
     reply: str
     source_quote: str = ""
     is_supported: bool
+    needs_clarification: bool = False
     references: list[PolicyReference] = Field(default_factory=list)
     answer_type: AnswerType = "supported_fact"
     validation_warnings: list[str] = Field(default_factory=list)
@@ -129,5 +131,7 @@ class ConversationContext(BaseModel):
     selected_policy: Optional[str] = None
     previous_topic: Optional[str] = None
     voluntary_deductible_selected: Optional[int] = None
+    pending_clarification_question: Optional[str] = None
+    pending_clarification_slot: Optional[str] = None
     turn_count: int = 0
     recent_history: list[dict[str, str]] = Field(default_factory=list)

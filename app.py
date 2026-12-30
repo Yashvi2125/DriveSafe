@@ -1112,6 +1112,7 @@ def build_export_log(active_records: list[DocumentRecord]) -> str:
                     "role": "assistant",
                     "reply": msg["content"],
                     "is_supported": msg.get("is_supported", False),
+                    "needs_clarification": msg.get("needs_clarification", False),
                     "answer_type": msg.get("answer_type", ""),
                     "source_quote": msg.get("source_quote", ""),
                     "references": msg.get("references", []),
@@ -1127,6 +1128,7 @@ def build_export_log(active_records: list[DocumentRecord]) -> str:
 def render_assistant_message(msg: dict[str, Any]) -> None:
     """Render an assistant turn with monochrome shield avatar, status, and clean references."""
     is_supported = msg.get("is_supported", False)
+    needs_clarification = msg.get("needs_clarification", False)
     answer_type = msg.get("answer_type", "supported_fact")
     error_text = msg.get("error")
     references = msg.get("references", [])
@@ -1134,6 +1136,8 @@ def render_assistant_message(msg: dict[str, Any]) -> None:
 
     if error_text:
         status_html = f'<div class="ds-asst-status ds-st-error">{_ico("alert", 12)}<span>Temporary error</span></div>'
+    elif needs_clarification or answer_type == "needs_clarification":
+        status_html = f'<div class="ds-asst-status ds-st-missing">{_ico("info", 12)}<span>More details needed</span></div>'
     elif is_supported and answer_type == "supported_exclusion":
         status_html = f'<div class="ds-asst-status ds-st-excluded">{_ico("ban", 12)}<span>Explicit policy exclusion</span></div>'
     elif is_supported:
@@ -1151,7 +1155,7 @@ def render_assistant_message(msg: dict[str, Any]) -> None:
         else:
             st.markdown(msg["content"])
 
-        if is_supported and not error_text and (references or source_quote):
+        if (is_supported or needs_clarification or answer_type == "needs_clarification") and not error_text and (references or source_quote):
             with st.expander("View policy reference"):
                 if references:
                     items_html = []
@@ -1444,6 +1448,7 @@ if prompt:
         "role": "assistant",
         "content": response.reply or UNSUPPORTED_FALLBACK_REPLY,
         "is_supported": response.is_supported,
+        "needs_clarification": response.needs_clarification,
         "answer_type": response.answer_type,
         "source_quote": response.source_quote,
         "references": [ref.model_dump() for ref in response.references],
